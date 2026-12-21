@@ -11,9 +11,20 @@ Thanks to [Kora Desktop](https://github.com/kora-desktop/cosmic-comp) and the up
 | [Kora · Ericky Dos Santos · fc80a6a](https://github.com/kora-desktop/cosmic-comp/commit/fc80a6a631c34aea9110be71a7a963cd9a346afc) | Cherry-picked the mirroring crash fix. A late frame can report presentation feedback without a workspace index. This supersedes our earlier guard that skipped all feedback for detached outputs. |
 | [Kora · Ericky Dos Santos · 3897d7d](https://github.com/kora-desktop/cosmic-comp/commit/3897d7d90bb36c000d6e57348be08763a6c549c5) | Adapted layer placement and four tests to the 1.12 pending layer queue. Close surfaces targeting a vanished output so they do not duplicate a panel on another screen. |
 | [COSMIC · 46419bf](https://github.com/pop-os/cosmic-comp/commit/46419bf3d21f6b583fb99e776a7da2e588886589) | Guard input during gaps with no outputs and repair seat assignments when an output returns. |
+| [Kora workspace restoration reference](https://github.com/kora-desktop/cosmic-comp/commit/97e1700963d873caee80fcd2ad69bcb068b9522b) | Local implementation remembers the active workspace by live handle for each returning connector in output-bound mode. |
 | Local focus recovery | Skip focus lookup and repair when a detached display has no active workspace. |
 
 The fork does not include Kora's streaming services. Test display removal, reconnect, panel placement and focus on a disposable session before relying on the build for remote access.
+
+## Display history
+
+Each floating layout remembers up to 16 connector and logical size combinations per live window. On return the compositor fits the saved rectangle inside the usable area. Changes within 900 ms of another transition skip recording the intermediate layout. Repeated layout passes can reuse the requested geometry for up to 500 ms while the client responds.
+
+History lasts for the session. Explicit workspace moves reset layout history. The compositor skips stacks, tiled, maximized, fullscreen, minimized and actively resizing windows, plus known game and launcher IDs. Ordinary Wine clients remain eligible.
+
+The session compositor holds `$XDG_RUNTIME_DIR/cosmic-native-geometry.lock`. A compatible cosmic-xgeometry watcher detects it at startup and keeps crash recovery active. Hermes and RDP still manage their own output lifetimes. The journal events `floating_layout_changed` and `workspace_restored` use `cosmic.desktop.persistence.v1` and omit window titles.
+
+Run `tests/geometry.sh /path/to/cosmic-comp` with Xvfb, D-Bus, Mesa, cosmic-randr, a C compiler, Wayland development files and wayland-protocols installed. The test uses an isolated runtime directory and a software-rendered nested compositor.
 
 ## Contributions
 

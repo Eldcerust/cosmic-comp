@@ -588,6 +588,9 @@ impl Workspace {
     // to this output, so previous outputs it was on can be forgotten.
     pub fn set_output(&mut self, output: &Output, explicit: bool) {
         self.tiling_layer.set_output(output);
+        if explicit {
+            self.floating_layer.forget_layouts();
+        }
         self.floating_layer.set_output(output);
         for mapped in self.mapped() {
             for (surface, _) in mapped.windows() {

@@ -101,6 +101,7 @@ pub mod element;
 pub mod focus;
 pub mod grabs;
 pub mod layout;
+mod persistence;
 mod seats;
 mod workspace;
 pub mod zoom;
@@ -855,6 +856,7 @@ impl WorkspaceSet {
 pub struct Workspaces {
     pub sets: IndexMap<Output, WorkspaceSet>,
     backup_set: Option<WorkspaceSet>,
+    returning: HashMap<String, WorkspaceHandle>,
     pub layout: WorkspaceLayout,
     mode: WorkspaceMode,
     autotile: bool,
@@ -870,6 +872,7 @@ impl Workspaces {
         Workspaces {
             sets: IndexMap::new(),
             backup_set: None,
+            returning: HashMap::new(),
             layout: config.cosmic_conf.workspaces.workspace_layout,
             mode: config.cosmic_conf.workspaces.workspace_mode,
             autotile: config.cosmic_conf.autotile,
@@ -940,6 +943,21 @@ impl Workspaces {
         if set.workspaces.is_empty() {
             set.add_empty_workspace(workspace_state);
         }
+        // Restore by live handle, never an index that may have been reused.
+        if let Some(handle) = self.returning.remove(&output.name())
+            && self.mode == WorkspaceMode::OutputBound
+            && let Some(index) = set.workspaces.iter().position(|w| w.handle == handle)
+        {
+            if let Some(old) = set.workspaces.get(set.active) {
+                workspace_state.remove_workspace_state(&old.handle, WState::Active);
+            }
+            set.active = index;
+            set.previously_active = None;
+            log_persistence(
+                "workspace_restored",
+                serde_json::json!({"output":output.name(),"index":index}),
+            );
+        }
         set.update_workspace_idxs(workspace_state);
         for (i, workspace) in set.workspaces.iter_mut().enumerate() {
             workspace.set_output(output, false);
@@ -975,6 +993,11 @@ impl Workspaces {
         }
 
         if let Some(set) = self.sets.shift_remove(output) {
+            if self.mode == WorkspaceMode::OutputBound
+                && let Some(active) = set.workspaces.get(set.active)
+            {
+                self.returning.insert(output.name(), active.handle);
+            }
             {
                 let map = layer_map_for_output(output);
                 for surface in map.layers() {
@@ -1053,7 +1076,13 @@ impl Workspaces {
                 self.backup_set = Some(set);
             }
 
-            self.refresh(workspace_state, xdg_activation_state)
+            self.refresh(workspace_state, xdg_activation_state);
+            self.returning.retain(|_, handle| {
+                self.sets
+                    .values()
+                    .chain(self.backup_set.iter())
+                    .any(|s| s.workspaces.iter().any(|w| w.handle == *handle))
+            });
         }
     }
 
@@ -1573,14 +1602,21 @@ impl Drop for OutputId {
 
 // Correlate output changes with the external desktop recovery watcher by journal time.
 fn log_output_change(event: &'static str, output: &Output) {
+    log_persistence(
+        event,
+        serde_json::json!({"output": output.name(), "mode": output.current_mode().map(|mode|
+            serde_json::json!({"width": mode.size.w, "height": mode.size.h, "refresh_mhz": mode.refresh}))}),
+    );
+}
+
+fn log_persistence(event: &'static str, data: serde_json::Value) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     const SCHEMA: &str = "cosmic.desktop.persistence.v1";
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1;
     let msg = serde_json::json!({
         "schema": SCHEMA, "event": event, "transition": sequence, "level": "info",
-        "data": {"output": output.name(), "mode": output.current_mode().map(|mode|
-            serde_json::json!({"width": mode.size.w, "height": mode.size.h, "refresh_mhz": mode.refresh}))}
+        "data": data
     });
     tracing::info!(target: "desktop_persistence", cosmic_schema = SCHEMA, cosmic_event = event,
         cosmic_transition = sequence, message = %msg);

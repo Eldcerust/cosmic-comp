@@ -49,6 +49,11 @@ use crate::{
     wayland::handlers::xdg_shell::popup::get_popup_toplevel,
 };
 
+use crate::shell::{
+    element::CosmicMappedKey,
+    persistence::{GeometryMemory, fit},
+};
+type RestoreTargets = HashMap<CosmicMappedKey, Rectangle<i32, Local>>;
 mod grabs;
 pub use self::grabs::*;
 
@@ -61,6 +66,8 @@ const SHAKE_AMPLITUDE: f32 = 10.0;
 pub struct FloatingLayout {
     pub(crate) space: Space<CosmicMapped>,
     last_output_size: Size<i32, Local>,
+    memory: GeometryMemory,
+    pending_restore: Option<(std::time::Instant, RestoreTargets)>,
     spawn_order: Vec<CosmicMapped>,
     animations: HashMap<CosmicMapped, Animation>,
     hovered_stack: Option<(CosmicMapped, Rectangle<i32, Local>)>,
@@ -307,8 +314,35 @@ impl FloatingLayout {
         layout
     }
 
+    pub(in crate::shell) fn forget_layouts(&mut self) {
+        self.memory.clear();
+        self.pending_restore = None;
+    }
+
+    fn transition(&mut self, old: &Output, new: &Output) -> RestoreTargets {
+        let size = new.geometry().size.as_local();
+        if old == new && self.last_output_size == size {
+            return HashMap::new();
+        }
+        self.pending_restore = None;
+        self.memory.transition(
+            (old.name(), self.last_output_size),
+            (new.name(), size),
+            self.space.elements().filter_map(|w| {
+                self.space
+                    .element_geometry(w)
+                    .map(|g| (w.clone(), g.as_local()))
+            }),
+        )
+    }
+
     pub fn set_output(&mut self, output: &Output) {
         let old_output = self.space.outputs().next().unwrap().clone();
+        if old_output == *output {
+            self.recalculate();
+            return;
+        }
+        let targets = self.transition(&old_output, output);
         self.space.unmap_output(&old_output);
         self.space.map_output(output, (0, 0));
 
@@ -330,6 +364,9 @@ impl FloatingLayout {
             .collect::<Vec<_>>()
             .into_iter()
         {
+            if targets.contains_key(&mapped.key()) {
+                continue;
+            }
             let tiled_state = *mapped.floating_tiled.lock().unwrap();
             if let Some(tiled_state) = tiled_state {
                 let geometry = tiled_state.relative_geometry(output_geometry, self.gaps());
@@ -361,7 +398,7 @@ impl FloatingLayout {
         }
 
         self.last_output_size = output.geometry().size.as_local();
-        self.recalculate();
+        self.recalculate_with(targets);
     }
 
     pub fn map(
@@ -1378,6 +1415,23 @@ impl FloatingLayout {
 
     pub fn recalculate(&mut self) {
         let output = self.space.outputs().next().unwrap().clone();
+        let targets = self.transition(&output, &output);
+        self.recalculate_with(targets);
+    }
+
+    fn recalculate_with(&mut self, targets: RestoreTargets) {
+        // Multiple layout passes can run before the client commits its resize.
+        // Keep the requested size through that burst, without scheduling retries.
+        if !targets.is_empty() {
+            self.pending_restore = Some((std::time::Instant::now(), targets));
+        } else if self
+            .pending_restore
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() > std::time::Duration::from_millis(500))
+        {
+            self.pending_restore = None;
+        }
+        let output = self.space.outputs().next().unwrap().clone();
         let output_size = output.geometry().size.as_local();
         let old_output_size = Some(self.last_output_size).filter(|size| *size != output_size);
 
@@ -1396,11 +1450,30 @@ impl FloatingLayout {
             mapped.set_bounds(geometry.size.as_logical());
             let prev = self.space.element_geometry(&mapped).map(RectExt::as_local);
 
+            let restore = self.pending_restore.as_mut().and_then(|(_, targets)| {
+                let key = mapped.key();
+                let saved = *targets.get(&key)?;
+                if prev == Some(saved) && old_output_size.is_none()
+                    || mapped.is_resizing(true) == Some(true)
+                    || mapped.is_maximized(true)
+                    || mapped.is_fullscreen(true)
+                    || mapped.floating_tiled.lock().unwrap().is_some()
+                {
+                    targets.remove(&key);
+                    return None;
+                }
+                Some(saved)
+            });
             let window_geometry = if mapped.is_maximized(true) {
                 geometry
+            } else if let Some(saved) = restore
+                && geometry.size.w > 0
+                && geometry.size.h > 0
+            {
+                fit(saved, geometry)
             } else {
                 prev.map(|mut rect| {
-                    if let Some(old_size) = old_output_size {
+                    if let Some(old_size) = old_output_size.filter(|s| s.w > 0 && s.h > 0) {
                         rect = Rectangle::new(
                             Point::new(
                                 (rect.loc.x as f64 + rect.size.w as f64 / 2.) / old_size.w as f64
