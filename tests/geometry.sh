@@ -9,8 +9,13 @@ xml=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
 wayland-scanner client-header "$xml" "$tmp/xdg-shell.h"
 wayland-scanner private-code "$xml" "$tmp/xdg-shell.c"
 cc -I"$tmp" "$(dirname "$0")/geometry.c" "$tmp/xdg-shell.c" -o "$tmp/probe" -lwayland-client
+if [[ ${TEST_XWAYLAND:-0} == 1 ]]; then
+    cc "$(dirname "$0")/xwayland-resize.c" -lX11 -o "$tmp/xprobe"
+fi
 env -i NO_AT_BRIDGE=1 HOME="$tmp" XDG_RUNTIME_DIR="$tmp/runtime" PATH=/usr/bin:/bin COSMIC_BACKEND=winit LIBGL_ALWAYS_SOFTWARE=1 GDK_BACKEND=wayland XDG_DATA_DIRS=/usr/share xvfb-run -a dbus-run-session -- /bin/bash -euc '
-    "$1" --no-xwayland >"$HOME/log" 2>&1 &
+    args=(--no-xwayland)
+    if [[ -x "$HOME/xprobe" ]]; then args=(); fi
+    "$1" "${args[@]}" >"$HOME/log" 2>&1 &
     c=$!
     trap "kill $c 2>/dev/null || true" EXIT
     for i in {1..60}; do
@@ -23,6 +28,12 @@ env -i NO_AT_BRIDGE=1 HOME="$tmp" XDG_RUNTIME_DIR="$tmp/runtime" PATH=/usr/bin:/
     done
     test -n "$WAYLAND_DISPLAY"
     sleep 1
+    if [[ -x "$HOME/xprobe" ]]; then
+        xp=$(pgrep -P "$c" -x Xwayland)
+        DISPLAY=$(tr "\0" "\n" < "/proc/$xp/cmdline" | grep -E "^:[0-9]+$")
+        export DISPLAY
+        "$HOME/xprobe"
+    fi
     mkfifo "$HOME/control"
     exec 3<>"$HOME/control"
     "$HOME/probe" <&3 > "$HOME/sizes" &
@@ -62,5 +73,11 @@ env -i NO_AT_BRIDGE=1 HOME="$tmp" XDG_RUNTIME_DIR="$tmp/runtime" PATH=/usr/bin:/
         echo "Profile writes did not resume after disconnect"
         exit 1
     fi
+    expect_size 710x440
+    scale 2
+    read -r w h < <(tail -1 "$HOME/sizes" | tr x " ")
+    echo "200% scale observed ${w}x${h}"
+    ((w > 0 && w <= 640 && h > 0 && h <= 400))
+    scale 1.25
     expect_size 710x440
 ' test "$bin"

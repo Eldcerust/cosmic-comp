@@ -9,10 +9,11 @@ use std::{
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Sessions {
     krdp: bool,
+    ids: [Option<u64>; 2],
     hermes: bool,
 }
 
-fn held(path: &Path) -> bool {
+fn held(path: &Path) -> Option<u64> {
     // Never create a marker or wait for the helper (it may be waiting on us).
     use rustix::fs::{Mode, OFlags, open};
     open(
@@ -21,7 +22,19 @@ fn held(path: &Path) -> bool {
         Mode::empty(),
     )
     .map(File::from)
-    .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
+    .ok()
+    .and_then(|file| {
+        if !matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)) {
+            return None;
+        }
+        Some(
+            file.metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos() as u64),
+        )
+    })
 }
 
 impl Sessions {
@@ -32,9 +45,14 @@ impl Sessions {
     }
 
     fn read(dir: &Path) -> Self {
+        let ids = [
+            held(&dir.join("krdp-display.lock")),
+            held(&dir.join("cosmic-hermes.lock")),
+        ];
         Self {
-            krdp: held(&dir.join("krdp-display.lock")),
-            hermes: held(&dir.join("cosmic-hermes.lock")),
+            krdp: ids[0].is_some(),
+            hermes: ids[1].is_some(),
+            ids,
         }
     }
 
@@ -47,10 +65,35 @@ impl Sessions {
         }
     }
 
-    // The protocol has no session identity. A lone helper must be free to
-    // disable its own output before releasing its lock during teardown.
-    pub fn conflicts(self, model: &str) -> bool {
-        self.krdp && self.hermes && self.owns(model)
+    // A saved connector combination can describe a previous phone rotation.
+    // Keep the current EVDI mode and physical scale through intermediate
+    // hotplugs. The final physical profile is still restored by COSMIC.
+    pub fn merge_phone_layout(
+        self,
+        model: &str,
+        current: &cosmic_comp_config::output::comp::OutputConfig,
+        saved: &mut cosmic_comp_config::output::comp::OutputConfig,
+    ) {
+        if !self.krdp || self.hermes {
+            return;
+        }
+        if model.trim() == "KRDP Phone" {
+            saved.mode = current.mode;
+            saved.scale = 1.0;
+        } else {
+            saved.scale = current.scale;
+        }
+    }
+
+    pub fn conflicts(self, model: &str, service: Option<&str>) -> bool {
+        if !self.owns(model) {
+            return false;
+        }
+        match service {
+            Some("krdpserver-fixed.service") => model.trim() != "KRDP Phone",
+            Some("hermes.service" | "hermes-refresh.service") => model.trim() != "Hermes KMS",
+            _ => self.krdp && self.hermes,
+        }
     }
 
     pub fn transient(self, models: impl Iterator<Item = impl AsRef<str>>) -> bool {
@@ -88,13 +131,19 @@ mod tests {
         stream.try_lock().unwrap();
         let both = Sessions::read(&dir);
         assert!(both.owns("KRDP Phone") && both.owns("Hermes KMS"));
-        assert!(both.conflicts("KRDP Phone"));
-        assert!(both.conflicts("Hermes KMS"));
-        assert!(!both.conflicts("APOLLO VDISP"));
+        assert!(both.conflicts("KRDP Phone", None));
+        assert!(both.conflicts("Hermes KMS", None));
+        assert!(!both.conflicts("APOLLO VDISP", None));
+        assert!(!both.conflicts("KRDP Phone", Some("krdpserver-fixed.service")));
+        assert!(both.conflicts("Hermes KMS", Some("krdpserver-fixed.service")));
+        assert!(both.conflicts("KRDP Phone", Some("hermes.service")));
+        assert!(!both.conflicts("Hermes KMS", Some("hermes.service")));
+        phone.set_modified(std::time::UNIX_EPOCH).unwrap();
+        assert_ne!(both, Sessions::read(&dir));
         drop(phone);
         let remaining = Sessions::read(&dir);
         assert!(!remaining.owns("KRDP Phone") && remaining.owns("Hermes KMS"));
-        assert!(!remaining.conflicts("Hermes KMS"));
+        assert!(!remaining.conflicts("Hermes KMS", None));
         drop(stream);
         assert_eq!(Sessions::read(&dir), Sessions::default());
         std::fs::remove_dir_all(dir).unwrap();
@@ -104,12 +153,29 @@ mod tests {
     fn preserve_desktop_during_handoff() {
         let phone = Sessions {
             krdp: true,
+            ids: [Some(1), None],
             hermes: false,
         };
         let both = Sessions {
             hermes: true,
+            ids: [Some(1), Some(2)],
             ..phone
         };
+        use cosmic_comp_config::output::comp::OutputConfig;
+        let current = OutputConfig {
+            mode: ((1536, 786), None),
+            scale: 1.25,
+            ..Default::default()
+        };
+        let mut saved = OutputConfig {
+            mode: ((740, 1423), None),
+            ..Default::default()
+        };
+        phone.merge_phone_layout("KRDP Phone", &current, &mut saved);
+        assert_eq!(saved.mode, current.mode);
+        assert_eq!(saved.scale, 1.);
+        phone.merge_phone_layout("Mi Monitor", &current, &mut saved);
+        assert_eq!(saved.scale, 1.25);
         assert!(phone.transient(["Desktop"].into_iter()));
         assert!(!phone.transient(["Desktop", "KRDP Phone"].into_iter()));
         assert!(both.transient(["Desktop", "KRDP Phone", "Hermes KMS"].into_iter()));

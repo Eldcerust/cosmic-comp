@@ -54,8 +54,16 @@ pub struct OutputConfigurationState<D> {
 pub trait OutputConfigurationHandler: Sized {
     fn output_configuration_state(&mut self) -> &mut OutputConfigurationState<Self>;
 
-    fn test_configuration(&mut self, conf: Vec<(Output, OutputConfiguration)>) -> bool;
-    fn apply_configuration(&mut self, conf: Vec<(Output, OutputConfiguration)>) -> bool;
+    fn test_configuration(
+        &mut self,
+        peer: Option<i32>,
+        conf: Vec<(Output, OutputConfiguration)>,
+    ) -> bool;
+    fn apply_configuration(
+        &mut self,
+        peer: Option<i32>,
+        conf: Vec<(Output, OutputConfiguration)>,
+    ) -> bool;
 
     fn request_xwayland_primary(&mut self, output: Option<Output>);
 }
@@ -83,6 +91,7 @@ struct OutputHeadInstance {
 pub struct PendingConfigurationInner {
     extension_obj: Option<ZcosmicOutputConfigurationV1>,
     serial: u32,
+    sessions: crate::display_coordinator::Sessions,
     used: bool,
     heads: Vec<(ZwlrOutputHeadV1, Option<ZwlrOutputConfigurationHeadV1>)>,
 }

@@ -671,7 +671,17 @@ impl Common {
                     .read()
                     .mapped()
                     .flat_map(|m| m.windows().map(|(s, _)| s))
-                    .filter_map(|s| s.0.x11_surface().map(|x| (x.clone(), x.geometry())))
+                    .filter_map(|s| {
+                        s.0.x11_surface().map(|x| {
+                            (
+                                x.clone(),
+                                x.buffered_configure()
+                                    .or_else(|| x.pending_configure())
+                                    .unwrap_or_else(|| x.last_configure())
+                                    - x.frame_extents(),
+                            )
+                        })
+                    })
                     .collect::<Vec<_>>();
 
                 // update xorg dpi
@@ -742,7 +752,7 @@ impl Common {
 
                 // update geometries
                 for (surface, geometry) in geometries.iter() {
-                    if let Err(err) = surface.configure(*geometry) {
+                    if let Err(err) = surface.configure(*geometry + surface.frame_extents()) {
                         warn!(?err, surface = ?surface.window_id(), "Failed to update geometry after scale change");
                     }
                 }
@@ -964,11 +974,15 @@ impl XwmHandler for State {
 
             if let Some(current_geo) = current_geo {
                 let ssd_height = mapped.ssd_height(false).unwrap_or(0);
+                // Smithay has converted the request to logical units, but X11
+                // dimensions still include client shadows. set_geometry adds them back.
+                let frame = window.frame_extents();
                 mapped.set_geometry(Rectangle::new(
                     current_geo.loc,
                     (
-                        w.map(|w| w as i32).unwrap_or(current_geo.size.w),
-                        h.map(|h| h as i32 + ssd_height)
+                        w.map(|w| (w as i32 - frame.left - frame.right).max(1))
+                            .unwrap_or(current_geo.size.w),
+                        h.map(|h| (h as i32 - frame.top - frame.bottom).max(1) + ssd_height)
                             .unwrap_or(current_geo.size.h),
                     )
                         .into(),

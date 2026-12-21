@@ -71,12 +71,15 @@ impl GeometryMemory {
                 continue;
             }
             eligible += 1;
-            if let Some(saved) = self
+            let saved = self
                 .windows
                 .entry(window.key())
                 .or_default()
-                .change(&from, &to, rect, settled)
-            {
+                .change(&from, &to, rect, settled);
+            // A first visit has no saved size. Carry an oversized window
+            // through the same bounded restore path, including delayed commits.
+            let oversized = rect.size.w > to.1 || rect.size.h > to.2;
+            if let Some(saved) = saved.or_else(|| oversized.then_some(rect)) {
                 targets.insert(window.key(), saved);
             }
         }

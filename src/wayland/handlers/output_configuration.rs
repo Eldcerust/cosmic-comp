@@ -20,11 +20,19 @@ impl OutputConfigurationHandler for State {
         &mut self.common.output_configuration_state
     }
 
-    fn test_configuration(&mut self, conf: Vec<(Output, OutputConfiguration)>) -> bool {
-        self.output_configuration(true, conf)
+    fn test_configuration(
+        &mut self,
+        peer: Option<i32>,
+        conf: Vec<(Output, OutputConfiguration)>,
+    ) -> bool {
+        self.output_configuration(true, peer, conf)
     }
-    fn apply_configuration(&mut self, conf: Vec<(Output, OutputConfiguration)>) -> bool {
-        self.output_configuration(false, conf)
+    fn apply_configuration(
+        &mut self,
+        peer: Option<i32>,
+        conf: Vec<(Output, OutputConfiguration)>,
+    ) -> bool {
+        self.output_configuration(false, peer, conf)
     }
 
     fn request_xwayland_primary(&mut self, primary_output: Option<Output>) {
@@ -43,6 +51,7 @@ impl State {
     fn output_configuration(
         &mut self,
         test_only: bool,
+        peer: Option<i32>,
         mut conf: Vec<(Output, OutputConfiguration)>,
     ) -> bool {
         if conf
@@ -55,6 +64,13 @@ impl State {
         // Validate test and apply independently. A helper can connect between
         // requests. Reject the entire transaction before touching any head.
         let sessions = crate::display_coordinator::Sessions::current();
+        let cgroup =
+            peer.and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok());
+        let service = cgroup
+            .as_deref()
+            .and_then(|s| s.lines().find_map(|line| line.strip_prefix("0::")))
+            .and_then(|path| path.rsplit('/').find(|part| part.ends_with(".service")));
+        tracing::debug!(?peer, ?service, ?sessions, test_only, "Display transaction");
         for (output, request) in &conf {
             if !matches!(
                 request,
@@ -63,7 +79,7 @@ impl State {
                     ..
                 }
             ) && output.config().enabled == OutputState::Enabled
-                && sessions.conflicts(&output.physical_properties().model)
+                && sessions.conflicts(&output.physical_properties().model, service)
             {
                 warn!(?sessions, connector = %output.name(), test_only, "Refusing to disable or mirror an active remote display");
                 return false;

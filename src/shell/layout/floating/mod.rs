@@ -1487,7 +1487,18 @@ impl FloatingLayout {
                         )
                         .to_i32_round();
                     }
-                    Rectangle::new(rect.loc.constrain(geometry), rect.size)
+                    if old_output_size.is_some()
+                        && geometry.size.w > 0
+                        && geometry.size.h > 0
+                        && mapped.is_resizing(true) != Some(true)
+                        && !mapped.is_fullscreen(true)
+                        && mapped.floating_tiled.lock().unwrap().is_none()
+                        && !crate::shell::persistence::excluded(&mapped.active_window().app_id())
+                    {
+                        fit(rect, geometry)
+                    } else {
+                        Rectangle::new(rect.loc.constrain(geometry), rect.size)
+                    }
                 })
                 .unwrap_or_else(|| {
                     Rectangle::new(Point::from((0, 0)), mapped.geometry().size.as_local())

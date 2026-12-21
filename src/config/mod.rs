@@ -482,8 +482,13 @@ impl Config {
                 .collect::<Vec<_>>();
 
             let mut found_outputs = Vec::new();
-            for (name, output_config) in infos.iter().map(|o| &o.connector).zip(configs) {
+            let phone_layout = infos.iter().any(|info| info.model.trim() == "KRDP Phone");
+            for (info, mut output_config) in infos.iter().zip(configs) {
+                let name = &info.connector;
                 let output = outputs.iter().find(|o| &o.name() == name).unwrap().clone();
+                if phone_layout {
+                    sessions.merge_phone_layout(&info.model, &output.config(), &mut output_config);
+                }
                 let enabled = output_config.enabled.clone();
                 *output
                     .user_data()

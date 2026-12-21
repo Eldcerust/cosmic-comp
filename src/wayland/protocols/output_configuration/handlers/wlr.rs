@@ -86,6 +86,7 @@ where
                     PendingConfiguration::new(PendingConfigurationInner {
                         extension_obj: None,
                         serial,
+                        sessions: crate::display_coordinator::Sessions::current(),
                         used: false,
                         heads: Vec::new(),
                     }),
@@ -319,7 +320,8 @@ where
                 //      we raced a new head and a destroyed head, so again cancel.
                 // 3. If the selected mode isn't in our list anymore, we probably already send `finished` for
                 //    the mode, but got no release yet. So again, racy -> cancel.
-                if configured_outputs.len() != inner.outputs.len()
+                if pending.sessions != crate::display_coordinator::Sessions::current()
+                    || configured_outputs.len() != inner.outputs.len()
                     || configured_outputs
                         .iter()
                         .any(|o| !inner.outputs.contains(o))
@@ -338,10 +340,11 @@ where
                     return;
                 }
 
+                let peer = _client.get_credentials(_dh).ok().map(|c| c.pid);
                 let result = if matches!(x, zwlr_output_configuration_v1::Request::Test) {
-                    state.test_configuration(final_conf)
+                    state.test_configuration(peer, final_conf)
                 } else {
-                    state.apply_configuration(final_conf)
+                    state.apply_configuration(peer, final_conf)
                 };
 
                 if result {
