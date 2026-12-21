@@ -136,6 +136,8 @@ pub struct SurfaceThreadState {
     active: Arc<AtomicBool>,
     vrr_mode: AdaptiveSync,
     frame_flags: FrameFlags,
+    hermes_capture: bool,
+    hermes_render_node: Option<DrmNode>,
     compositor: Option<GbmDrmOutput>,
 
     state: QueueState,
@@ -201,6 +203,7 @@ pub enum ThreadCommand {
     Suspend(SyncSender<()>),
     Resume {
         compositor: GbmDrmOutput,
+        hermes_capture: bool,
     },
     NodeAdded {
         node: DrmNode,
@@ -433,6 +436,7 @@ impl Surface {
     pub fn resume(
         &mut self,
         compositor: GbmDrmOutput,
+        hermes_capture: bool,
         primary_plane_formats: FormatSet,
         overlay_plane_formats: Option<FormatSet>,
     ) {
@@ -442,9 +446,10 @@ impl Surface {
         self.active.store(true, Ordering::SeqCst);
         self.dpms = true;
 
-        let _ = self
-            .thread_command
-            .send(ThreadCommand::Resume { compositor });
+        let _ = self.thread_command.send(ThreadCommand::Resume {
+            compositor,
+            hermes_capture,
+        });
     }
 
     pub fn get_dpms(&mut self) -> bool {
@@ -535,6 +540,8 @@ fn surface_thread(
         active,
         compositor: None,
         frame_flags: FrameFlags::DEFAULT,
+        hermes_capture: false,
+        hermes_render_node: None,
         vrr_mode: AdaptiveSync::Disabled,
 
         state: QueueState::Idle,
@@ -566,7 +573,23 @@ fn surface_thread(
         .handle()
         .insert_source(thread_receiver, move |command, _, state| match command {
             Event::Msg(ThreadCommand::Suspend(tx)) => state.suspend(tx),
-            Event::Msg(ThreadCommand::Resume { compositor }) => {
+            Event::Msg(ThreadCommand::Resume {
+                compositor,
+                hermes_capture,
+            }) => {
+                state.hermes_capture = hermes_capture;
+                state.hermes_render_node = if hermes_capture {
+                    let primary = *state.primary_node.read().unwrap();
+                    primary.filter(|node| *node != state.target_node)
+                } else {
+                    None
+                };
+                if let Some(node) = state.hermes_render_node {
+                    info!(
+                        ?node,
+                        "Hermes KMS: rendering directly into the scanout DMA-BUF"
+                    );
+                }
                 state.resume(compositor);
             }
             Event::Msg(ThreadCommand::NodeAdded {
@@ -955,6 +978,12 @@ impl SurfaceThreadState {
                 if let Err(err) = state.redraw(estimated_presentation) {
                     let name = state.output.name();
                     warn!(?name, "Failed to submit rendering: {:?}", err);
+                    if let Some(node) = state.hermes_render_node.take() {
+                        warn!(?node, "Hermes KMS: falling back to the display renderer");
+                        if let Some(compositor) = state.compositor.as_mut() {
+                            compositor.reset_buffers();
+                        }
+                    }
                     state.queue_redraw(true);
                 }
                 TimeoutAction::Drop
@@ -995,26 +1024,30 @@ impl SurfaceThreadState {
             return Ok(());
         };
 
+        // Hermes exports its linear scanout to another GPU consumer. Render
+        // straight into that DMA-BUF so the GPU's reservation fence covers
+        // the final writes, without a separate software clear and blit.
+        let target_node = self.hermes_render_node.unwrap_or(self.target_node);
         let render_node = render_node_for_output(
             self.mirroring.as_ref().unwrap_or(&self.output),
             self.primary_node
                 .read()
                 .unwrap()
                 .as_ref()
-                .unwrap_or(&self.target_node),
-            &self.target_node,
+                .unwrap_or(&target_node),
+            &target_node,
             &self.shell.read(),
         );
 
         // Acquiring a renderer can fail transiently when the underlying DRM
         // device is lost (e.g. after a GPU reset).
-        let mut renderer = if render_node != self.target_node {
+        let mut renderer = if render_node != target_node {
             self.api
-                .renderer(&render_node, &self.target_node, compositor.format())
+                .renderer(&render_node, &target_node, compositor.format())
                 .map_err(|err| anyhow::format_err!("Failed to create renderer: {:?}", err))?
         } else {
             self.api
-                .single_renderer(&self.target_node)
+                .single_renderer(&target_node)
                 .map_err(|err| anyhow::format_err!("Failed to create renderer: {:?}", err))?
         };
 
@@ -1022,6 +1055,10 @@ impl SurfaceThreadState {
 
         let mut additional_frame_flags = FrameFlags::empty();
         let mut remove_frame_flags = FrameFlags::empty();
+        if self.hermes_capture {
+            // Keep the capture format stable even for fullscreen clients.
+            remove_frame_flags |= FrameFlags::ALLOW_SCANOUT;
+        }
 
         let (has_active_fullscreen, fullscreen_drives_refresh_rate, animations_going) = {
             let shell = self.shell.read();
@@ -1072,7 +1109,7 @@ impl SurfaceThreadState {
             None,
             #[cfg(feature = "debug")]
             Some((&self.egui, &self.timings)),
-            Some(self.target_node),
+            Some(target_node),
         )
         .map_err(|err| {
             anyhow::format_err!("Failed to accumulate elements for rendering: {:?}", err)
@@ -1110,7 +1147,7 @@ impl SurfaceThreadState {
         let res = if let Some(source_output) = source_output {
             let offscreen_output_config =
                 PostprocessOutputConfig::for_output_untransformed(source_output);
-            let postprocess_state = match self.postprocess_textures.entry(self.target_node) {
+            let postprocess_state = match self.postprocess_textures.entry(target_node) {
                 hash_map::Entry::Occupied(occupied) => {
                     let postprocess_state = occupied.into_mut();
                     // If output config is different, re-create offscreen state
@@ -1273,7 +1310,7 @@ impl SurfaceThreadState {
 
             renderer = self
                 .api
-                .single_renderer(&self.target_node)
+                .single_renderer(&target_node)
                 .map_err(|err| anyhow::format_err!("Failed to create renderer: {:?}", err))?;
 
             elements = postprocess_elements(
@@ -1326,7 +1363,9 @@ impl SurfaceThreadState {
                     None
                 };
 
-                if frame_result.needs_sync()
+                // Hermes can export the primary buffer to a capture process
+                // immediately on commit. Finish composition before that handoff.
+                if (self.hermes_capture || frame_result.needs_sync())
                     && let PrimaryPlaneElement::Swapchain(elem) = &frame_result.primary_element
                 {
                     elem.sync.wait()?;

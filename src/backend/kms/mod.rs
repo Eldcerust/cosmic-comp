@@ -1147,14 +1147,11 @@ impl KmsGuard<'_> {
                         }) {
                             planes.overlay = vec![];
                         }
-                        // QUIRK: Cursor planes on evdi sometimes don't disappear correctly.
-                        // TODO: Debug and figure out, as they can be a nice improvement.
+                        // EVDI can leave stale cursors. Hermes Vulkan capture
+                        // samples only the primary plane, so composite its cursor too.
                         if driver.as_ref().is_some_and(|driver| {
-                            driver
-                                .name()
-                                .to_string_lossy()
-                                .to_lowercase()
-                                .contains("evdi")
+                            let name = driver.name().to_string_lossy().to_lowercase();
+                            name.contains("evdi") || name == "hermes-kms"
                         }) {
                             planes.cursor = vec![];
                         }
@@ -1232,6 +1229,7 @@ impl KmsGuard<'_> {
                             .collect::<FormatSet>();
                         surface.resume(
                             compositor,
+                            driver.as_ref().is_some_and(|d| d.name() == "hermes-kms"),
                             primary_formats,
                             Some(overlay_formats).filter(|f| !f.indexset().is_empty()),
                         );

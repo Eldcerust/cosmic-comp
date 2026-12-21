@@ -770,6 +770,20 @@ impl Device {
             }
         });
 
+        // Hermes streams this SDR output through a second GPU consumer.
+        // Prefer the 8-bit format supported by both KMS and Vulkan capture.
+        use smithay::reexports::drm::Device as _;
+        let hermes = drm.get_driver().is_ok_and(|d| d.name() == "hermes-kms");
+        let mut formats = [
+            Fourcc::Abgr2101010,
+            Fourcc::Argb2101010,
+            Fourcc::Abgr8888,
+            Fourcc::Argb8888,
+        ];
+        if hermes {
+            formats.rotate_right(1);
+            info!("Hermes KMS: preferring ARGB8888 scanout");
+        }
         let drm = GbmDrmOutputManager::new(
             drm,
             GbmAllocator::new(
@@ -778,12 +792,7 @@ impl Device {
             ),
             GbmFramebufferExporter::new(gbm.clone(), render_node.into()),
             Some(gbm.clone()),
-            [
-                Fourcc::Abgr2101010,
-                Fourcc::Argb2101010,
-                Fourcc::Abgr8888,
-                Fourcc::Argb8888,
-            ],
+            formats,
             render_formats,
         );
 
