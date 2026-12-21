@@ -41,6 +41,7 @@ pub mod config;
 pub mod dbus;
 #[cfg(feature = "debug")]
 pub mod debug;
+mod display_coordinator;
 pub mod hooks;
 pub mod input;
 pub mod libei;

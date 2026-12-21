@@ -435,12 +435,22 @@ impl Config {
             .map(|i| i.0)
             .collect::<Vec<_>>();
         infos.sort();
+        let sessions = crate::display_coordinator::Sessions::current();
+        tracing::debug!(?sessions, ?infos, "Resolving display layout");
 
         if let Some(configs) = self
             .dynamic_conf
             .outputs()
             .config
             .get(&infos)
+            // A saved layout from an earlier connection must not take a
+            // currently owned head offline on hotplug.
+            .filter(|configs| {
+                configs.len() == infos.len()
+                    && infos.iter().zip(configs.iter()).all(|(info, config)| {
+                        !sessions.owns(&info.model) || config.enabled == OutputState::Enabled
+                    })
+            })
             .filter(|configs| {
                 if configs
                     .iter()
@@ -622,6 +632,14 @@ impl Config {
                 )
             })
             .collect::<Vec<(OutputInfo, OutputConfig)>>();
+        let sessions = crate::display_coordinator::Sessions::current();
+        if sessions.transient(infos.iter().map(|(info, _)| &info.model)) {
+            tracing::debug!(
+                ?sessions,
+                "Keeping temporary display layout out of saved profiles"
+            );
+            return;
+        }
         infos.sort_by(|(a, _), (b, _)| a.cmp(b));
         let (infos, configs) = infos.into_iter().unzip();
         self.dynamic_conf

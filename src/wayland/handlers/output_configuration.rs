@@ -52,6 +52,24 @@ impl State {
             return false; // we don't allow the user to accidentally disable all their outputs
         }
 
+        // Validate test and apply independently. A helper can connect between
+        // requests. Reject the entire transaction before touching any head.
+        let sessions = crate::display_coordinator::Sessions::current();
+        for (output, request) in &conf {
+            if !matches!(
+                request,
+                OutputConfiguration::Enabled {
+                    mirroring: None,
+                    ..
+                }
+            ) && output.config().enabled == OutputState::Enabled
+                && sessions.conflicts(&output.physical_properties().model)
+            {
+                warn!(?sessions, connector = %output.name(), test_only, "Refusing to disable or mirror an active remote display");
+                return false;
+            }
+        }
+
         // sanitize negative positions
         {
             let (offset_x, offset_y) = conf.iter().fold((0, 0), |mut offset, (_, conf)| {

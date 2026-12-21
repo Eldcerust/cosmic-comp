@@ -40,12 +40,27 @@ env -i NO_AT_BRIDGE=1 HOME="$tmp" XDG_RUNTIME_DIR="$tmp/runtime" PATH=/usr/bin:/
         sleep 1.2
     }
     expect_size 560x390
+    scale 1
+    profile="$HOME/.local/state/cosmic-comp/outputs.ron"
+    cp "$profile" "$HOME/baseline"
+    exec 4>"$XDG_RUNTIME_DIR/krdp-display.lock"
+    exec 5>"$XDG_RUNTIME_DIR/cosmic-hermes.lock"
+    flock -x 4
+    flock -x 5
     scale 1.25
+    cmp "$profile" "$HOME/baseline"
+    flock -u 4
     printf x >&3
     expect_size 710x440
     sleep .5
     scale 1
     expect_size 560x390
+    cmp "$profile" "$HOME/baseline"
+    flock -u 5
     scale 1.25
+    if cmp -s "$profile" "$HOME/baseline"; then
+        echo "Profile writes did not resume after disconnect"
+        exit 1
+    fi
     expect_size 710x440
 ' test "$bin"
