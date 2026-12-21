@@ -438,37 +438,55 @@ impl Config {
         let sessions = crate::display_coordinator::Sessions::current();
         tracing::debug!(?sessions, ?infos, "Resolving display layout");
 
-        if let Some(configs) = self
-            .dynamic_conf
-            .outputs()
-            .config
-            .get(&infos)
-            // A saved layout from an earlier connection must not take a
-            // currently owned head offline on hotplug.
-            .filter(|configs| {
-                configs.len() == infos.len()
-                    && infos.iter().zip(configs.iter()).all(|(info, config)| {
-                        !sessions.owns(&info.model) || config.enabled == OutputState::Enabled
+        // A physical connector may reappear after Hermes has already switched
+        // to an exclusive desktop. Keep the live mode across that hotplug,
+        // even when there is no saved profile for this combination.
+        let exclusive = {
+            let shell = shell.read();
+            let mut active = shell.outputs();
+            active
+                .next()
+                .filter(|_| active.next().is_none())
+                .and_then(|o| {
+                    sessions.hermes_layout(&o.name(), &o.config(), &infos, |name| {
+                        outputs
+                            .iter()
+                            .find(|out| out.name() == name)
+                            .map(|out| out.config().clone())
                     })
-            })
-            .filter(|configs| {
-                if configs
-                    .iter()
-                    .all(|config| config.enabled == OutputState::Disabled)
-                {
-                    if !configs.is_empty() {
-                        error!(
-                            "Broken config, all outputs disabled. Resetting... {:?}",
-                            configs
-                        );
+                })
+        };
+        if let Some(configs) = exclusive.or_else(|| {
+            self.dynamic_conf
+                .outputs()
+                .config
+                .get(&infos)
+                // A saved layout from an earlier connection must not take a
+                // currently owned head offline on hotplug.
+                .filter(|configs| {
+                    configs.len() == infos.len()
+                        && infos.iter().zip(configs.iter()).all(|(info, config)| {
+                            !sessions.owns(&info.model) || config.enabled == OutputState::Enabled
+                        })
+                })
+                .filter(|configs| {
+                    if configs
+                        .iter()
+                        .all(|config| config.enabled == OutputState::Disabled)
+                    {
+                        if !configs.is_empty() {
+                            error!(
+                                "Broken config, all outputs disabled. Resetting... {:?}",
+                                configs
+                            );
+                        }
+                        false
+                    } else {
+                        true
                     }
-                    false
-                } else {
-                    true
-                }
-            })
-            .cloned()
-        {
+                })
+                .cloned()
+        }) {
             let known_good_configs = outputs
                 .iter()
                 .map(|output| {

@@ -22,6 +22,7 @@ COSMIC samples the existing exclusive locks in `$XDG_RUNTIME_DIR` when testing, 
 
 * COSMIC identifies the requesting peer through Wayland credentials and its systemd service. KRdp and Hermes may take down their own displays. Requests to disable or mirror the other service’s active display fail. Unidentified clients retain the overlap guard.
 * On hotplug, COSMIC skips a saved layout that would disable or mirror an owned head. It uses the existing fallback layout and backend validation.
+* When Hermes is already the sole output, a physical monitor reconnect keeps the live Hermes mode and leaves the physical heads disabled. Removing Hermes restores normal profile selection. Mixed KRdp sessions are excluded.
 * During setup, overlap and teardown, temporary physical layouts stay out of `outputs.ron`. A single matching remote session retains its separate profile. Physical settings edited during the protected interval must be saved again after disconnect.
 
 The helpers timestamp their lock files at session start. COSMIC cancels pending requests if the lock state or timestamp changes. Older helpers retain lock detection but can miss fast reconnects. These checks are advisory and cannot prevent kernel connector removal or arbitrate competing mode changes. The existing helpers still handle virtual display creation, capture, recovery and teardown. RustDesk can share the current desktop without acquiring a lock.

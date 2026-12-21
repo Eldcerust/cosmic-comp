@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Sample helper ownership only at output transactions. No work on the frame path.
+use cosmic_comp_config::output::comp::{OutputConfig, OutputInfo, OutputState};
 use std::{
     fs::{File, TryLockError},
     path::Path,
@@ -63,6 +64,40 @@ impl Sessions {
             "Hermes KMS" => self.hermes,
             _ => false,
         }
+    }
+
+    pub fn hermes_layout(
+        self,
+        active: &str,
+        live: &OutputConfig,
+        infos: &[OutputInfo],
+        current: impl Fn(&str) -> Option<OutputConfig>,
+    ) -> Option<Vec<OutputConfig>> {
+        if !self.hermes
+            || self.krdp
+            || live.enabled != OutputState::Enabled
+            || !infos
+                .iter()
+                .any(|i| i.connector == active && i.model.trim() == "Hermes KMS")
+            || infos.iter().any(|i| {
+                i.model.trim() == "KRDP Phone"
+                    || (i.model.trim() == "Hermes KMS" && i.connector != active)
+            })
+        {
+            return None;
+        }
+        infos
+            .iter()
+            .map(|i| {
+                if i.connector == active {
+                    return Some(live.clone());
+                }
+                let mut config = current(&i.connector)?;
+                config.enabled = OutputState::Disabled;
+                config.xwayland_primary = false;
+                Some(config)
+            })
+            .collect()
     }
 
     // A saved connector combination can describe a previous phone rotation.
@@ -181,5 +216,50 @@ mod tests {
         assert!(both.transient(["Desktop", "KRDP Phone", "Hermes KMS"].into_iter()));
         assert!(both.transient(["Hermes KMS"].into_iter()));
         assert!(!Sessions::default().transient(["Desktop"].into_iter()));
+    }
+
+    #[test]
+    fn hermes_hotplug_keeps_live_mode_until_teardown() {
+        let session = Sessions {
+            hermes: true,
+            ..Default::default()
+        };
+        let live = OutputConfig {
+            mode: ((1920, 1080), Some(119965)),
+            ..Default::default()
+        };
+        let head = |n: &str, m: &str| OutputInfo {
+            connector: n.into(),
+            make: String::new(),
+            model: m.into(),
+        };
+        let mut heads = vec![
+            head("DP-1", "Desktop"),
+            head("DP-2", "Desktop"),
+            head("Virtual-1", "Hermes KMS"),
+        ];
+        let resolve = |s: Sessions, heads: &[OutputInfo]| {
+            s.hermes_layout("Virtual-1", &live, heads, |_| Some(OutputConfig::default()))
+        };
+        let result = resolve(session, &heads).unwrap();
+        assert!(
+            result[..2]
+                .iter()
+                .all(|c| c.enabled == OutputState::Disabled)
+        );
+        assert_eq!(result[2], live);
+        assert!(resolve(Sessions::default(), &heads).is_none());
+        assert!(
+            resolve(
+                Sessions {
+                    krdp: true,
+                    ..session
+                },
+                &heads
+            )
+            .is_none()
+        );
+        heads.pop();
+        assert!(resolve(session, &heads).is_none());
     }
 }
