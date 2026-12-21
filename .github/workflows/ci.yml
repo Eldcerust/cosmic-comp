@@ -2,9 +2,9 @@ name: Continuous Integration
 
 on:
     push:
-        branches: [master]
+        branches: [cachyos]
     pull_request:
-        branches: [master]
+        branches: [cachyos]
 
 jobs:
     format:
