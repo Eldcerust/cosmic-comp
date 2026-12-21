@@ -339,7 +339,8 @@ impl Shell {
                 }
 
                 let output = seat.focused_or_active_output();
-                let space = self.active_space(&output).unwrap();
+                // Output removal can race the focus update before a new workspace exists.
+                let space = self.active_space(&output)?;
                 let stack = space.focus_stack.get(seat);
                 stack.last().and_then(|target| match target {
                     FocusTarget::Window(window) => Some(window.clone()),
@@ -674,7 +675,9 @@ impl Common {
                     trace!("Surface dead, focus fixup");
                 }
             } else {
-                let workspace = shell.active_space(&output).unwrap();
+                let Some(workspace) = shell.active_space(&output) else {
+                    continue;
+                };
                 let focus_stack = workspace.focus_stack.get(seat);
 
                 if focus_stack.last().is_none() && shell.session_lock.is_none() {
