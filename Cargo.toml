@@ -45,6 +45,7 @@ iced_graphics = { git = "https://github.com/pop-os/libcosmic/", features = [
 indexmap = "2.13"
 keyframe = "1.1.1"
 libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = false }
+libseat = { version = "0.2.3", features = ["custom_logger"] }
 libsystemd = { version = "0.7", optional = true }
 log-panics = { version = "2", features = ["with-backtrace"] }
 ordered-float = "5.1"
@@ -78,14 +79,15 @@ xdg-user = "0.2.1"
 xkbcommon = "0.9"
 zbus = "6.2.1"
 profiling = { version = "1.0" }
-rustix = { version = "1.1.4", features = ["process"] }
+libc = "0.2"
+rustix = { version = "1.1.4", features = ["fs", "net", "process"] }
 rand = "0.10"
 # CLI arguments
 clap_lex = "1.0"
 parking_lot = "0.12.5"
 cosmic-login1-zbus = { git = "https://github.com/pop-os/dbus-settings-bindings", optional = true }
 futures-util = "0.3.32"
-glam = { version = "0.33", default-features = false, features = ["std"] }
+glam = { version = "0.34", default-features = false, features = ["std"] }
 smallvec = "1.15.2"
 
 [dependencies.id_tree]
@@ -144,5 +146,5 @@ inherits = "release"
 lto = "fat"
 
 [patch.crates-io]
-smithay = { git = "https://github.com/smithay/smithay.git", rev = "8a27023" }
-smithay-egui = { git = "https://github.com/Smithay/smithay-egui.git", rev = "6511552" }
+smithay = { git = "https://github.com/smithay/smithay.git", rev = "f978275" }
+smithay-egui = { git = "https://github.com/Smithay/smithay-egui.git", rev = "6e541f8" }

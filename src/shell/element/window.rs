@@ -1,3 +1,4 @@
+use crate::backend::render::hollow::HollowShaderElement;
 use crate::{
     backend::render::{
         IndicatorShader, Key, Usage, cursor::CursorState, element::AsGlowRenderer,
@@ -26,9 +27,8 @@ use smithay::{
         renderer::{
             ImportAll, ImportMem, Renderer,
             element::{Element, Id as RendererId, Kind, RenderElement, UnderlyingStorage},
-            gles::element::PixelShaderElement,
             glow::GlowRenderer,
-            utils::{CommitCounter, DamageSet, OpaqueRegions},
+            utils::{CommitCounter, DamageSet, OpaqueRegions, with_renderer_surface_state},
         },
     },
     desktop::{WindowSurfaceType, space::SpaceElement},
@@ -86,6 +86,8 @@ impl fmt::Debug for CosmicWindow {
 pub struct CosmicWindowInternal {
     pub(super) window: CosmicSurface,
     activated: bool,
+    /// Activation state as of the client's last commit (a change triggers a header redraw)
+    committed_activated: bool,
     /// TODO: This needs to be per seat
     pointer_entered: Option<Focus>,
     last_title: String,
@@ -202,6 +204,7 @@ impl CosmicWindow {
                 tiled: false,
                 theme: theme.clone(),
                 appearance_conf: appearance,
+                committed_activated: false,
             },
             (width, SSD_HEIGHT),
             handle,
@@ -241,14 +244,21 @@ impl CosmicWindow {
 
     pub fn on_commit(&self, surface: &WlSurface) {
         let mut geo = None;
+        let mut activation_changed = false;
         self.0.with_program(|p| {
             if &p.window == surface {
                 p.window.0.on_commit();
                 geo = Some(p.window.geometry());
+                let activated = p.window.is_activated(false);
+                activation_changed =
+                    mem::replace(&mut p.committed_activated, activated) != activated;
             }
         });
         if let Some(geo) = geo {
             self.0.resize(Size::from((geo.size.w, SSD_HEIGHT)));
+        }
+        if activation_changed {
+            self.0.force_update();
         }
     }
 
@@ -483,6 +493,16 @@ impl CosmicWindow {
                 p.appearance_conf,
             )
         });
+        let has_buffer = self.0.with_program(|p| {
+            p.window.wl_surface().is_some_and(|surface| {
+                with_renderer_surface_state(&surface, |state| state.buffer().is_some())
+                    .unwrap_or(false)
+            })
+        });
+        if !has_buffer {
+            return;
+        }
+
         let clip = ((!is_tiled && appearance.clip_floating_windows)
             || (is_tiled && appearance.clip_tiled_windows))
             && !is_maximized;
@@ -522,15 +542,19 @@ impl CosmicWindow {
                 CosmicMappedKey(CosmicMappedKeyInner::Window(Arc::downgrade(&self.0.0)));
 
             let (r, g, b, a) = bg_divider.into_components();
-            let elem = CosmicWindowRenderElement::Border(IndicatorShader::element(
-                renderer,
-                Key::Window(Usage::Border, window_key.clone()),
-                geo.to_i32_round().as_local(),
+            let elem = CosmicWindowRenderElement::Border(HollowShaderElement::outline(
+                IndicatorShader::element(
+                    renderer,
+                    Key::Window(Usage::Border, window_key.clone()),
+                    geo.to_i32_round().as_local(),
+                    1,
+                    radii,
+                    a * alpha,
+                    scale.x,
+                    [r, g, b],
+                ),
                 1,
                 radii,
-                a * alpha,
-                scale.x,
-                [r, g, b],
             ));
             push_above(elem);
         }
@@ -621,7 +645,7 @@ impl CosmicWindow {
         self.0
             .with_program(|p| p.window.max_size_without_ssd())
             .map(|size| {
-                if self.0.with_program(|p| !p.window.is_decorated(false)) {
+                if size.h != 0 && self.0.with_program(|p| !p.window.is_decorated(false)) {
                     size + (0, SSD_HEIGHT).into()
                 } else {
                     size
@@ -981,6 +1005,16 @@ impl KeyboardTarget<State> for CosmicWindow {
         self.0
             .with_program(|p| KeyboardTarget::key(&p.window, seat, data, key, state, serial, time))
     }
+    fn key_repeat(
+        &self,
+        _seat: &Seat<State>,
+        _data: &mut State,
+        _key: KeysymHandle<'_>,
+        _serial: Serial,
+        _time: InputTime,
+    ) {
+    }
+
     fn modifiers(
         &self,
         seat: &Seat<State>,
@@ -1393,8 +1427,8 @@ impl WaylandFocus for CosmicWindow {
 
 pub enum CosmicWindowRenderElement<R: AsGlowRenderer + ImportAll + ImportMem> {
     Header(IcedRenderElement<R>),
-    Shadow(PixelShaderElement),
-    Border(PixelShaderElement),
+    Shadow(HollowShaderElement),
+    Border(HollowShaderElement),
     Window(SurfaceRenderElement<R>),
 }
 

@@ -416,6 +416,11 @@ impl<P: Program + Send + 'static> IcedElement<P> {
     pub fn set_theme(&self, theme: cosmic::Theme) {
         let mut guard = self.0.lock().unwrap();
         guard.theme = theme.clone();
+        // Rebuild the layers with the new theme
+        guard.update(true);
+        for (_buffer, old_primitives) in guard.buffers.values_mut() {
+            *old_primitives = None;
+        }
     }
 
     pub fn force_redraw(&self) {
@@ -933,6 +938,16 @@ impl<P: Program + Send + 'static> KeyboardTarget<crate::state::State> for IcedEl
         _time: InputTime,
     ) {
         // TODO convert keys
+    }
+
+    fn key_repeat(
+        &self,
+        _seat: &Seat<crate::state::State>,
+        _data: &mut crate::state::State,
+        _key: KeysymHandle<'_>,
+        _serial: Serial,
+        _time: InputTime,
+    ) {
     }
 
     fn modifiers(
