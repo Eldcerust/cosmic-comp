@@ -1571,6 +1571,21 @@ impl Drop for OutputId {
     }
 }
 
+// Correlate output changes with the external desktop recovery watcher by journal time.
+fn log_output_change(event: &'static str, output: &Output) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    const SCHEMA: &str = "cosmic.desktop.persistence.v1";
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1;
+    let msg = serde_json::json!({
+        "schema": SCHEMA, "event": event, "transition": sequence, "level": "info",
+        "data": {"output": output.name(), "mode": output.current_mode().map(|mode|
+            serde_json::json!({"width": mode.size.w, "height": mode.size.h, "refresh_mhz": mode.refresh}))}
+    });
+    tracing::info!(target: "desktop_persistence", cosmic_schema = SCHEMA, cosmic_event = event,
+        cosmic_transition = sequence, message = %msg);
+}
+
 impl Common {
     pub fn add_output(&mut self, output: &Output) {
         let mut shell = self.shell.write();
@@ -1588,6 +1603,7 @@ impl Common {
         shell.add_output_zoom_state(output, &self.event_loop_handle);
 
         std::mem::drop(shell);
+        log_output_change("output_added", output);
         self.refresh(); // fixes indicies of any moved workspaces
     }
 
@@ -1602,6 +1618,7 @@ impl Common {
         );
 
         std::mem::drop(shell);
+        log_output_change("output_removed", output);
         self.refresh(); // cleans up excess of workspaces and empty workspaces
     }
 

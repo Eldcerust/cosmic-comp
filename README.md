@@ -47,3 +47,7 @@ This project uses [just](https://github.com/casey/just) as a command runner.
 #### Vendoring
 - `just vendor` - Vendor dependencies locally and create vendor.tar
 - `just vendor-extract` - Extract vendored dependencies from vendor.tar
+
+## Display diagnostics
+
+The compositor records `output_added` and `output_removed` in the user journal. Filter by `F_COSMIC_SCHEMA=cosmic.desktop.persistence.v1`. MESSAGE contains JSON with the output name and current mode when available. Refresh rates use millihertz. The transition counter is local to each process. Correlate compositor and external recovery events by boot ID and timestamp.
